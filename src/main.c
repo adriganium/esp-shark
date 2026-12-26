@@ -16,126 +16,43 @@
 
 
 
-#define EXAMPLE_ESP_WIFI_SSID      "P36"
-#define EXAMPLE_ESP_WIFI_PASS      ""
-#define EXAMPLE_ESP_MAXIMUM_RETRY  20
+
+#define CHANNEL 13 // Wifi Channel
+static const char *TAG = "wifi sniffer"; // Wifi Tag for ESP_LOG
 
 
-
-
-
-
-/*Eventgrouphandler for wifi*/
-static EventGroupHandle_t s_wifi_event_group;
-
-
-#define CHANNEL 6 // Wifi Channel
-#define WIFI_CONNECTED_BIT BIT0 // Bitmask configuration
-#define WIFI_FAIL_BIT      BIT1
-
-
-static const char *TAG = "wifi station"; // Wifi Tag for ESP_LOG
-static int s_retry_num = 0; // Current retry number
-
-
-
-
-
-static void event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
+// Callback function for sniffing
+void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 {
-    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+    const wifi_promiscuous_pkt_t *pkt =
+        (const wifi_promiscuous_pkt_t *)buf;
 
+    if (type == WIFI_PKT_DATA || type == WIFI_PKT_MGMT) {
 
-    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        if (s_retry_num < EXAMPLE_ESP_MAXIMUM_RETRY) {
-            esp_wifi_connect();
-            s_retry_num++;
-            ESP_LOGI(TAG, "retry to connect to the AP");
-        } else {
-            xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
+        uint16_t len = pkt->rx_ctrl.sig_len;
+
+        //ESP_LOGI(TAG, "type=%d length=%u", type, len);
+        printf("WIFI_PKT_DATA:");
+        for (int i = 0; i < len; i++) {
+            printf("%02X", pkt->payload[i]);
         }
-        ESP_LOGW(TAG,"connect to the AP fail");
-
-
-    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
-        ESP_LOGI(TAG, "got ip:" IPSTR, IP2STR(&event->ip_info.ip));
-        s_retry_num = 0;
-        xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
-
+        printf("\n");
     }
 }
 
 
 
 
-
-
-void wifi_init_sta(void)
+void wifi_init_sniffer(void)
 {
-    s_wifi_event_group = xEventGroupCreate(); // Create wifi enventgroup
-    ESP_ERROR_CHECK(esp_netif_init()); // TCP/IP Stack init
-    ESP_ERROR_CHECK(esp_event_loop_create_default()); // Create Default eventhandler loop
-    esp_netif_create_default_wifi_sta(); // Create default Wifi Station
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT(); // Wifi config object created
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT(); // Wifi config object created with default settings
     ESP_ERROR_CHECK(esp_wifi_init(&cfg)); // Wifi init 
-    esp_event_handler_instance_t instance_any_id; // Create evenhandler instances
-    esp_event_handler_instance_t instance_got_ip; // ---
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, &instance_any_id)); // Register eventhandler instances to default loop
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL, &instance_got_ip)); // -----
-
-
-    // Create wifi config object
-    wifi_config_t wifi_config = {
-        .sta = {
-            .ssid = EXAMPLE_ESP_WIFI_SSID,
-            .password = EXAMPLE_ESP_WIFI_PASS,
-            /* Setting a password implies station will connect to all security modes including WEP/WPA.
-             * However these modes are deprecated and not advisable to be used. Incase your Access point
-             * doesn't support WPA2, these mode can be enabled by commenting below line */
-         .threshold.authmode = WIFI_AUTH_WPA2_PSK,
-
-            .pmf_cfg = {
-                .capable = true,
-                .required = false
-            },
-        },
-    };
-
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA) ); // Set wifi to station mode
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config) ); // Set wifi config
-    ESP_ERROR_CHECK(esp_wifi_start() ); // starts wifi, in the configured station mode
-    ESP_LOGI(TAG, "wifi_init_sta finished."); 
-
-
-
-
-    /* Waiting until either the connection is established (WIFI_CONNECTED_BIT) or connection failed for the maximum
-     * number of re-tries (WIFI_FAIL_BIT). The bits are set by event_handler() (see above) */
-    EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
-            WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
-            pdFALSE,
-            pdFALSE,
-            portMAX_DELAY);
-
-    /* xEventGroupWaitBits() returns the bits before the call returned, hence we can test which event actually
-     * happened. */
-    if (bits & WIFI_CONNECTED_BIT) {
-        ESP_LOGI(TAG, "connected to ap SSID:%s password:%s",
-                 EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
-    } else if (bits & WIFI_FAIL_BIT) {
-        ESP_LOGI(TAG, "Failed to connect to SSID:%s, password:%s",
-                 EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
-    } else {
-        ESP_LOGE(TAG, "UNEXPECTED EVENT");
-    }
-
-    /* The event will not be processed after unregister */
-    ESP_ERROR_CHECK(esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, instance_got_ip));
-    ESP_ERROR_CHECK(esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_any_id));
-    vEventGroupDelete(s_wifi_event_group);
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_NULL)); // Set mode to null for passive sniffing
+    ESP_ERROR_CHECK(esp_wifi_start() ); // starts wifi
+    ESP_ERROR_CHECK(esp_wifi_set_channel(CHANNEL,WIFI_SECOND_CHAN_NONE)); // Setting the channel
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(sniffer_cb));
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true)); // Enable promiscuose mode
+    ESP_LOGI(TAG, "wifi_init_sniffer finished."); // finished setup 
 
 }
 
@@ -152,17 +69,11 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    ESP_LOGI(TAG, "ESP_WIFI_MODE_STA");
+    ESP_LOGI(TAG, "ESP_WIFI_MODE_SNIFFER");
 
     vTaskDelay(100);
-    wifi_init_sta();
+    wifi_init_sniffer();
 
-    wifi_ap_record_t ap;
-    while (true) {
-        esp_wifi_sta_get_ap_info(&ap);
-        ESP_LOGI(TAG, "RSSI: %d", ap.rssi);
-        vTaskDelay(10);
-    }
 
 }
 
